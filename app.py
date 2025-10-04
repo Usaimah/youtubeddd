@@ -66,12 +66,31 @@ def format_filesize(size_bytes):
 def sanitize_filename(filename):
     return re.sub(r'[\\/*?:"<>|]', "_", filename)
 
+def get_base_ydl_opts():
+    """Return base yt-dlp options with anti-403 configuration"""
+    return {
+        'noplaylist': True,
+        'quiet': False,
+        'no_warnings': False,
+        # Anti-403 measures
+        'user_agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+        'referer': 'https://www.youtube.com/',
+        'http_headers': {
+            'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+            'Accept-Language': 'en-us,en;q=0.5',
+            'Sec-Fetch-Mode': 'navigate',
+        },
+        # Use IPv4 only (sometimes helps with 403)
+        'source_address': '0.0.0.0',
+    }
+
 def get_video_info(url):
     try:
-        with yt_dlp.YoutubeDL({'noplaylist': True, 'quiet': True}) as ydl:
+        opts = get_base_ydl_opts()
+        with yt_dlp.YoutubeDL(opts) as ydl:
             return ydl.extract_info(url, download=False)
-    except yt_dlp.utils.DownloadError:
-        st.error(t("fetching_error"))
+    except yt_dlp.utils.DownloadError as e:
+        st.error(f"{t('fetching_error')} Error: {str(e)}")
         return None
 
 def reset_state():
@@ -107,10 +126,8 @@ def find_downloaded_file(base_path):
     pattern = f"{base_path}.*"
     matches = glob.glob(pattern)
     if matches:
-        # Return the most recently modified file
         return max(matches, key=os.path.getmtime)
 
-    # Try without extension (yt-dlp might have added something)
     if os.path.exists(base_path):
         return base_path
 
@@ -119,7 +136,6 @@ def find_downloaded_file(base_path):
 def download_with_progress(info, format_str, output_tmpl):
     """Download with progress bar - returns file path"""
 
-    # Track progress
     num_files = 2 if '+' in format_str else 1
     completed_files = 0
 
@@ -138,21 +154,17 @@ def download_with_progress(info, format_str, output_tmpl):
 
         try:
             if d['status'] == 'downloading':
-                # Extract progress percentage
                 p_str = d.get('_percent_str', '0.0%').strip().replace('%', '')
                 try:
                     file_progress = float(p_str) / 100.0
                     total_progress = (completed_files + file_progress) / num_files
 
-                    # Update progress bar (clamp between 0 and 1)
                     progress_value = max(0.0, min(1.0, total_progress))
                     progress_bar.progress(progress_value)
 
-                    # Update status text
                     percentage = int(progress_value * 100)
                     status_text.markdown(f"### 📥 {t('download_in_progress')}: **{percentage}%**")
 
-                    # Update details
                     speed = d.get('_speed_str', 'N/A')
                     eta = d.get('_eta_str', 'N/A')
                     downloaded = d.get('_downloaded_bytes_str', 'N/A')
@@ -179,27 +191,23 @@ def download_with_progress(info, format_str, output_tmpl):
                     status_text.markdown(f"### ⚙️ {t('processing')}")
                 details_text.info("Please wait...")
 
-        except Exception as e:
-            # Silently continue if there's an error in progress display
+        except Exception:
             pass
 
-    # Configure yt-dlp options
-    ydl_opts = {
-        'noplaylist': True,
+    # Configure yt-dlp options with anti-403 measures
+    ydl_opts = get_base_ydl_opts()
+    ydl_opts.update({
         'progress_hooks': [progress_hook],
         'format': format_str,
         'outtmpl': f'{output_tmpl}.%(ext)s',
         'merge_output_format': 'mp4',
-        'quiet': False,
-        'no_warnings': False,
-    }
+    })
 
     # Handle audio-only downloads
     if 'bestaudio' in format_str and '+' not in format_str:
         ydl_opts['postprocessors'] = [{'key': 'FFmpegExtractAudio', 'preferredcodec': 'mp3'}]
 
     try:
-        # Show initial status
         status_text.markdown(f"### 🚀 {t('download_starting')}")
         progress_bar.progress(0.0)
 
@@ -217,7 +225,6 @@ def download_with_progress(info, format_str, output_tmpl):
             return final_file
         else:
             status_text.error(f"❌ {t('file_not_found_error')}")
-            # Debug: show what files exist
             all_files = glob.glob(f"{output_tmpl}*")
             if all_files:
                 details_text.warning(f"Found files: {', '.join([os.path.basename(f) for f in all_files])}")
@@ -225,6 +232,7 @@ def download_with_progress(info, format_str, output_tmpl):
 
     except Exception as e:
         status_text.error(f"❌ {t('download_error')}: {str(e)}")
+        details_text.error("If you see 403 Forbidden error, YouTube may be blocking automated downloads. Try again in a few minutes.")
         return None
 
 # --- Main App UI ---
@@ -233,12 +241,10 @@ st.set_page_config(layout="centered")
 # Custom CSS for blue progress bar
 st.markdown("""
 <style>
-    /* Blue progress bar */
     .stProgress > div > div > div > div {
         background-color: #1E90FF !important;
     }
 
-    /* Progress container */
     .stProgress > div > div > div {
         background-color: #E8E8E8 !important;
         height: 30px !important;
@@ -320,12 +326,7 @@ elif st.session_state.video_info:
     col1, col2 = st.columns([1, 1])
     with col1:
         if st.button("⬇️ " + t("download_button"), disabled=not format_str, use_container_width=True):
-            # Download with progress display
-            final_path = download_with_progress(
-                info, 
-                format_str, 
-                sanitize_filename(info['title'])
-            )
+            final_path = download_with_progress(info, format_str, sanitize_filename(info['title']))
 
             if final_path:
                 st.session_state.download_path = final_path
